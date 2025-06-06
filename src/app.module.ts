@@ -15,6 +15,8 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerStorageRedisService } from 'nestjs-throttler-storage-redis';
 import { BullModule } from '@nestjs/bull';
 import { ScheduleModule } from '@nestjs/schedule';
+import { AuthModule } from './auth/auth.module';
+import { OAuthModule } from './oauth/oauth.module';
 
 @Module({
   imports: [
@@ -25,7 +27,6 @@ import { ScheduleModule } from '@nestjs/schedule';
         watch: true,
       },
       resolvers: [new AcceptLanguageResolver()],
-
     }),
     ConfigModule.forRoot({
       isGlobal: true,
@@ -41,7 +42,6 @@ import { ScheduleModule } from '@nestjs/schedule';
     //   throttlers: [{
     //     ttl: +process.env.THROTTLE_TTL,//miliseconds
     //     limit: +process.env.THROTTLE_LIMIT,
-
     //   }]
     // }),
     ElasticModule,
@@ -103,6 +103,8 @@ import { ScheduleModule } from '@nestjs/schedule';
       },
     }),
     ScheduleModule.forRoot(),
+    AuthModule,
+    OAuthModule,
   ],
   controllers: [AppController],
   providers: [

@@ -16,11 +16,16 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.setGlobalPrefix("/api")
 
+  // Enable validation
+  app.useGlobalPipes(new ValidationPipe());
+
+  // Configure Swagger
   const config = new DocumentBuilder()
-    .setTitle('Backend Api')
-    .setDescription('')
+    .setTitle('OAuth2 SSO Provider')
+    .setDescription('A custom OAuth2 Single Sign-On provider implementation')
     .setVersion('1.0')
-    .addTag('')
+    .addTag('Authentication')
+    .addTag('OAuth2')
     .addBearerAuth()
     .build();
 

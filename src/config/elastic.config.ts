@@ -1,1 +1,1 @@
-export const ELASTIC_INDEX_PREFIX = process.env.ELASTIC_INDEX_PREFIX || 'lona'; 
+export const ELASTIC_INDEX_PREFIX = process.env.ELASTIC_INDEX_PREFIX || 'sso'; 
