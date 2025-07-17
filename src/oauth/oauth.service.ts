@@ -41,6 +41,12 @@ export class OAuthService {
     return bcrypt.compare(clientSecret, client.clientSecret);
   }
 
+  async validateClientRedirectUri(clientId: string, redirectUri: string): Promise<boolean> {
+    const client = await this.clientsRepository.findOne({ where: { clientId } });
+    if (!client) return false;
+    return client.redirectUri === redirectUri;
+  }
+
   async createAuthorizationCode(clientId: string, userId: string, scope: string): Promise<string> {
     const code = randomBytes(32).toString('hex');
     this.authorizationCodes.set(code, {

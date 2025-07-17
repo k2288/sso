@@ -5,12 +5,14 @@ import { RegisterClientDto } from './dto/register-client.dto';
 import { TokenDto } from './dto/token.dto';
 import { OAuthService } from './oauth.service';
 import { HttpLoggingInterceptor } from 'src/interceptors/http-logging.interceptor';
+import { JwtService } from '@nestjs/jwt';
+
 
 @ApiTags('OAuth2')
 @Controller('oauth')
 @UseInterceptors(HttpLoggingInterceptor)
 export class OAuthController {
-  constructor(private oauthService: OAuthService) {}
+  constructor(private oauthService: OAuthService, private jwtService: JwtService) {}
 
   @Post('clients/register')
   @ApiOperation({ summary: 'Register a new OAuth client' })
@@ -37,7 +39,7 @@ export class OAuthController {
     );
   }
 
-  @UseGuards(JwtAuthGuard)
+  // @UseGuards(JwtAuthGuard) // Removed to allow manual login check
   @Get('authorize')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'OAuth2 authorization endpoint' })
@@ -59,15 +61,53 @@ export class OAuthController {
     @Query('redirect_uri') redirectUri: string,
     @Query('response_type') responseType: string,
     @Query('scope') scope: string,
-    @Request() req,
+    @Request() req ,
   ) {
+    // Manually check Authorization header for JWT
+    const authHeader = req.headers['authorization'] || req.headers['Authorization'];
+    if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7);
+      try {
+        const user = this.jwtService.verify(token, { secret: process.env.JWT_SECRET });
+        req['user'] = user;
+      } catch (e) {
+        req['user'] = undefined;
+      }
+    }
+
+    // Validate client_id and redirect_uri
+    const isClientValid = await this.oauthService.validateClientRedirectUri(clientId, redirectUri);
+    if (!isClientValid) {
+      throw new UnauthorizedException('Invalid client_id or redirect_uri');
+    }
+
     if (responseType !== 'code') {
       throw new UnauthorizedException('Invalid response_type');
     }
 
+    // Check if user is logged in
+    if (!req['user']) {
+      // Not logged in, redirect to login page
+      const loginUrl = process.env.LOGIN_PAGE_URL;
+      if (!loginUrl) {
+        throw new UnauthorizedException('Login page URL not configured');
+      }
+      // Reconstruct original query string
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: responseType,
+        scope: scope,
+      });
+      return {
+        redirect_uri: `${loginUrl}?${params.toString()}`
+      };
+    }
+
+    // User is logged in, continue with OAuth flow
     const code = await this.oauthService.createAuthorizationCode(
       clientId,
-      req.user.id,
+      req['user'].id,
       scope,
     );
 
