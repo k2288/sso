@@ -1,11 +1,12 @@
 import { Controller, Get, Post, Body, Query, UseGuards, Request, UnauthorizedException, UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBody, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RegisterClientDto } from './dto/register-client.dto';
 import { TokenDto } from './dto/token.dto';
 import { OAuthService } from './oauth.service';
 import { HttpLoggingInterceptor } from 'src/interceptors/http-logging.interceptor';
 import { JwtService } from '@nestjs/jwt';
+import { AuthorizeQueryDto } from './dto/authorize-query.dto';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 
 @ApiTags('OAuth2')
@@ -46,7 +47,10 @@ export class OAuthController {
   @ApiQuery({ name: 'client_id', required: true })
   @ApiQuery({ name: 'redirect_uri', required: true })
   @ApiQuery({ name: 'response_type', required: true, enum: ['code'] })
-  @ApiQuery({ name: 'scope', required: true })
+  @ApiQuery({ name: 'scope', required: false })
+  @ApiQuery({ name: 'state', required: false })
+  @ApiQuery({ name: 'code_challenge', required: false })
+  @ApiQuery({ name: 'code_challenge_method', required: false, enum: ['S256', 'plain'] })
   @ApiResponse({ 
     status: 200, 
     description: 'Authorization successful',
@@ -57,10 +61,7 @@ export class OAuthController {
     }
   })
   async authorize(
-    @Query('client_id') clientId: string,
-    @Query('redirect_uri') redirectUri: string,
-    @Query('response_type') responseType: string,
-    @Query('scope') scope: string,
+    @Query() query: AuthorizeQueryDto,
     @Request() req ,
   ) {
     // Manually check Authorization header for JWT
@@ -68,7 +69,9 @@ export class OAuthController {
     if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice(7);
       try {
-        const user = this.jwtService.verify(token, { secret: process.env.JWT_SECRET });
+        const publicKey = (process.env.JWT_PUBLIC_KEY || '').replace(/\\n/g, '\n');
+        const verifyOptions: any = publicKey ? { algorithms: ['RS256'], publicKey } : { secret: process.env.JWT_SECRET };
+        const user = this.jwtService.verify(token, verifyOptions);
         req['user'] = user;
       } catch (e) {
         req['user'] = undefined;
@@ -76,12 +79,18 @@ export class OAuthController {
     }
 
     // Validate client_id and redirect_uri
-    const isClientValid = await this.oauthService.validateClientRedirectUri(clientId, redirectUri);
+    const isClientValid = await this.oauthService.validateClientRedirectUri(query.client_id, query.redirect_uri);
     if (!isClientValid) {
       throw new UnauthorizedException('Invalid client_id or redirect_uri');
     }
 
-    if (responseType !== 'code') {
+    // Validate scope set against client allowed scopes
+    const isScopeValid = await this.oauthService.validateScopes(query.client_id, query.scope);
+    if (!isScopeValid) {
+      throw new UnauthorizedException('Invalid or unauthorized scope');
+    }
+
+    if (query.response_type !== 'code') {
       throw new UnauthorizedException('Invalid response_type');
     }
 
@@ -94,24 +103,47 @@ export class OAuthController {
       }
       // Reconstruct original query string
       const params = new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: responseType,
-        scope: scope,
-      });
+        client_id: query.client_id,
+        redirect_uri: query.redirect_uri,
+        response_type: query.response_type,
+        ...(query.scope ? { scope: query.scope } : {}),
+        ...(query.state ? { state: query.state } : {}),
+        ...(query.code_challenge ? { code_challenge: query.code_challenge } : {}),
+        ...(query.code_challenge_method ? { code_challenge_method: query.code_challenge_method } : {}),
+      } as Record<string, string>);
       return {
         redirect_uri: `${loginUrl}?${params.toString()}`
       };
     }
 
     // User is logged in, continue with OAuth flow
-    const code = await this.oauthService.createAuthorizationCode(
-      clientId,
-      req['user'].id,
-      scope,
-    );
+    const hasConsent = await this.oauthService.hasConsent(req['user'].id, query.client_id, query.scope);
+    if (!hasConsent) {
+      const consentUrl = process.env.CONSENT_PAGE_URL || process.env.LOGIN_PAGE_URL;
+      const params = new URLSearchParams({
+        client_id: query.client_id,
+        redirect_uri: query.redirect_uri,
+        response_type: query.response_type,
+        ...(query.scope ? { scope: query.scope } : {}),
+        ...(query.state ? { state: query.state } : {}),
+        ...(query.code_challenge ? { code_challenge: query.code_challenge } : {}),
+        ...(query.code_challenge_method ? { code_challenge_method: query.code_challenge_method } : {}),
+      } as Record<string, string>);
+      return { redirect_uri: `${consentUrl}?${params.toString()}` };
+    }
 
-    return { redirect_uri: `${redirectUri}?code=${code}` };
+    const code = await this.oauthService.createAuthorizationCode({
+      clientId: query.client_id,
+      userId: req['user'].id,
+      scope: query.scope,
+      redirectUri: query.redirect_uri,
+      state: query.state,
+      codeChallenge: query.code_challenge,
+      codeChallengeMethod: query.code_challenge_method,
+    });
+
+    const redirectParams = new URLSearchParams({ code, ...(query.state ? { state: query.state } : {}) } as Record<string, string>);
+    return { redirect_uri: `${query.redirect_uri}?${redirectParams.toString()}` };
   }
 
   @Post('token')
@@ -124,37 +156,60 @@ export class OAuthController {
       properties: {
         access_token: { type: 'string' },
         token_type: { type: 'string' },
-        expires_in: { type: 'number' }
+        expires_in: { type: 'number' },
+        refresh_token: { type: 'string' }
       }
     }
   })
   async token(@Body() tokenDto: TokenDto) {
-    if (tokenDto.grant_type !== 'authorization_code') {
-      throw new UnauthorizedException('Invalid grant_type');
-    }
-
-    const isValid = await this.oauthService.validateClient(
-      tokenDto.client_id,
-      tokenDto.client_secret,
-    );
+    const isValid = await this.oauthService.validateClient(tokenDto.client_id, tokenDto.client_secret);
     if (!isValid) {
       throw new UnauthorizedException('Invalid client credentials');
     }
 
-    const authCode = await this.oauthService.validateAuthorizationCode(
-      tokenDto.code,
-      tokenDto.client_id,
-    );
-    const accessToken = await this.oauthService.createAccessToken(
-      authCode.userId,
-      authCode.scope,
-    );
+    if (tokenDto.grant_type === 'authorization_code') {
+      const authCode = await this.oauthService.validateAndConsumeAuthorizationCode({
+        code: tokenDto.code,
+        clientId: tokenDto.client_id,
+        redirectUri: tokenDto.redirect_uri,
+        codeVerifier: tokenDto.code_verifier,
+      });
+      const accessToken = await this.oauthService.createAccessToken(authCode.userId, authCode.scope, tokenDto.client_id);
+      const refreshToken = await this.oauthService.createRefreshToken({ userId: authCode.userId, clientId: tokenDto.client_id, scope: authCode.scope });
+      return {
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: 900, // 15 minutes
+        refresh_token: refreshToken,
+      };
+    }
 
-    return {
-      access_token: accessToken,
-      token_type: 'Bearer',
-      expires_in: 900, // 15 minutes
-    };
+    if (tokenDto.grant_type === 'refresh_token') {
+      if (!tokenDto.refresh_token) {
+        throw new UnauthorizedException('Missing refresh_token');
+      }
+      const rotated = await this.oauthService.validateAndRotateRefreshToken({ refreshToken: tokenDto.refresh_token, clientId: tokenDto.client_id });
+      const accessToken = await this.oauthService.createAccessToken(rotated.userId, rotated.scope, tokenDto.client_id);
+      return {
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: 900, // 15 minutes
+        refresh_token: rotated.newRefreshToken,
+      };
+    }
+
+    throw new UnauthorizedException('Invalid grant_type');
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('consent')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Grant consent for requested scopes' })
+  @ApiBody({ schema: { properties: { client_id: { type: 'string' }, scope: { type: 'string' } } } })
+  @ApiResponse({ status: 200, description: 'Consent granted' })
+  async grantConsent(@Body() body: { client_id: string; scope?: string }, @Request() req) {
+    await this.oauthService.grantConsent(req.user.id, body.client_id, body.scope);
+    return { status: 'ok' };
   }
 
   @UseGuards(JwtAuthGuard)

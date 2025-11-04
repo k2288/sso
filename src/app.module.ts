@@ -17,6 +17,7 @@ import { BullModule } from '@nestjs/bull';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AuthModule } from './auth/auth.module';
 import { OAuthModule } from './oauth/oauth.module';
+import { WellKnownController } from './well-known/well-known.controller';
 
 @Module({
   imports: [
@@ -32,18 +33,18 @@ import { OAuthModule } from './oauth/oauth.module';
       isGlobal: true,
       envFilePath: `.env`
     }),
-    // ThrottlerModule.forRoot({
-    //   storage: new ThrottlerStorageRedisService({
-    //     host: process.env.REDIS_HOST,
-    //     port: +process.env.REDIS_PORT,
-    //     password: process.env.REDIS_PASSWORD,
-    //     db:8
-    //   }),
-    //   throttlers: [{
-    //     ttl: +process.env.THROTTLE_TTL,//miliseconds
-    //     limit: +process.env.THROTTLE_LIMIT,
-    //   }]
-    // }),
+    ThrottlerModule.forRoot({
+      storage: new ThrottlerStorageRedisService({
+        host: process.env.REDIS_HOST,
+        port: +process.env.REDIS_PORT,
+        password: process.env.REDIS_PASSWORD,
+        db: 8
+      }),
+      throttlers: [{
+        ttl: +process.env.THROTTLE_TTL, // milliseconds
+        limit: +process.env.THROTTLE_LIMIT,
+      }]
+    }),
     ElasticModule,
     TypeOrmModule.forRootAsync({
       useFactory: (elasticService: IElasticService) => ({
@@ -106,13 +107,13 @@ import { OAuthModule } from './oauth/oauth.module';
     AuthModule,
     OAuthModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, WellKnownController],
   providers: [
     AppService,
-    // {
-    //   provide: APP_GUARD,
-    //   useClass: ThrottlerGuard
-    // }
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard
+    }
   ],
 })
 export class AppModule { }

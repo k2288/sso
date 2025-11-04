@@ -17,6 +17,9 @@ export class OAuthClient {
   @Column()
   clientSecret: string;
 
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  allowedScopes: string | null; // space-delimited list
+
   @CreateDateColumn()
   createdAt: Date;
 

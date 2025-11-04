@@ -12,6 +12,12 @@ export class RefreshToken {
   @Column()
   userId: string;
 
+  @Column({ type: 'varchar', length: 255 })
+  clientId: string;
+
+  @Column({ type: 'varchar', length: 1024, nullable: true })
+  scope: string | null;
+
   @ManyToOne(() => User)
   @JoinColumn({ name: 'userId' })
   user: User;

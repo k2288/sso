@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsUrl } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsUrl } from 'class-validator';
 
 export class TokenDto {
   @ApiProperty({
@@ -7,6 +7,7 @@ export class TokenDto {
     description: 'The grant type (must be authorization_code)',
   })
   @IsString()
+  @IsIn(['authorization_code', 'refresh_token'])
   grant_type: string;
 
   @ApiProperty({
@@ -36,4 +37,22 @@ export class TokenDto {
   })
   @IsUrl()
   redirect_uri: string;
+
+  @ApiProperty({
+    example: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk',
+    description: 'The code verifier for PKCE (required when PKCE used).',
+    required: false,
+  })
+  @IsOptional()
+  @IsString()
+  code_verifier?: string;
+
+  @ApiProperty({
+    example: 'r1..',
+    description: 'Refresh token for grant_type=refresh_token',
+    required: false,
+  })
+  @IsOptional()
+  @IsString()
+  refresh_token?: string;
 } 
