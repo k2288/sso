@@ -50,7 +50,7 @@ services:
         image: elasticsearch:7.7.0
         environment:
             - "discovery.type=single-node"
-            - ELASTIC_PASSWORD=ELASTIC_PASSWORD
+            - ELASTIC_PASSWORD=password
             - xpack.security.enabled=true
             - xpack.security.transport.ssl.enabled=true
         ulimits:

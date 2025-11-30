@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Body, Query, UseGuards, Request, UnauthorizedException, UseInterceptors } from '@nestjs/common';
+import { Controller, Get, Post, Body, Query, UseGuards, Request, UnauthorizedException, UseInterceptors, Res } from '@nestjs/common';
+import { Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBody, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
 import { RegisterClientDto } from './dto/register-client.dto';
 import { TokenDto } from './dto/token.dto';
@@ -63,16 +64,18 @@ export class OAuthController {
   async authorize(
     @Query() query: AuthorizeQueryDto,
     @Request() req ,
+    @Res() res: Response,
   ) {
     // Manually check Authorization header for JWT
-    const authHeader = req.headers['authorization'] || req.headers['Authorization'];
+    const cookieAuth: string | undefined = req.cookies?.['Authorization'];
+    const authHeader = cookieAuth || req.headers['authorization'] || req.headers['Authorization'];
     if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice(7);
       try {
         const publicKey = (process.env.JWT_PUBLIC_KEY || '').replace(/\\n/g, '\n');
         const verifyOptions: any = publicKey ? { algorithms: ['RS256'], publicKey } : { secret: process.env.JWT_SECRET };
-        const user = this.jwtService.verify(token, verifyOptions);
-        req['user'] = user;
+        const payload: any = this.jwtService.verify(token, verifyOptions);
+        req['user'] = { id: payload.sub || payload.id, email: payload.email };
       } catch (e) {
         req['user'] = undefined;
       }
@@ -94,14 +97,17 @@ export class OAuthController {
       throw new UnauthorizedException('Invalid response_type');
     }
 
+    // Build returnUrl with all current query parameters
+    const authorizePath = req.originalUrl || req.url;
+    const returnUrl = `${process.env.DOMAIN_URL}${authorizePath}`;
+
     // Check if user is logged in
     if (!req['user']) {
-      // Not logged in, redirect to login page
+      // Not logged in, redirect to login page with returnUrl
       const loginUrl = process.env.LOGIN_PAGE_URL;
       if (!loginUrl) {
         throw new UnauthorizedException('Login page URL not configured');
       }
-      // Reconstruct original query string
       const params = new URLSearchParams({
         client_id: query.client_id,
         redirect_uri: query.redirect_uri,
@@ -110,10 +116,10 @@ export class OAuthController {
         ...(query.state ? { state: query.state } : {}),
         ...(query.code_challenge ? { code_challenge: query.code_challenge } : {}),
         ...(query.code_challenge_method ? { code_challenge_method: query.code_challenge_method } : {}),
+        returnUrl: returnUrl,
       } as Record<string, string>);
-      return {
-        redirect_uri: `${loginUrl}?${params.toString()}`
-      };
+
+      return res.redirect(`${loginUrl}?${params.toString()}`);
     }
 
     // User is logged in, continue with OAuth flow
@@ -121,6 +127,7 @@ export class OAuthController {
     if (!hasConsent) {
       const consentUrl = process.env.CONSENT_PAGE_URL || process.env.LOGIN_PAGE_URL;
       const params = new URLSearchParams({
+        returnUrl: returnUrl,
         client_id: query.client_id,
         redirect_uri: query.redirect_uri,
         response_type: query.response_type,
@@ -128,8 +135,8 @@ export class OAuthController {
         ...(query.state ? { state: query.state } : {}),
         ...(query.code_challenge ? { code_challenge: query.code_challenge } : {}),
         ...(query.code_challenge_method ? { code_challenge_method: query.code_challenge_method } : {}),
-      } as Record<string, string>);
-      return { redirect_uri: `${consentUrl}?${params.toString()}` };
+      });
+      return res.redirect(`${consentUrl}?${params.toString()}`);
     }
 
     const code = await this.oauthService.createAuthorizationCode({
@@ -141,9 +148,9 @@ export class OAuthController {
       codeChallenge: query.code_challenge,
       codeChallengeMethod: query.code_challenge_method,
     });
-
+    console.log({code});
     const redirectParams = new URLSearchParams({ code, ...(query.state ? { state: query.state } : {}) } as Record<string, string>);
-    return { redirect_uri: `${query.redirect_uri}?${redirectParams.toString()}` };
+    return res.redirect(`${query.redirect_uri}?${redirectParams.toString()}`);
   }
 
   @Post('token')

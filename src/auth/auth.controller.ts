@@ -1,7 +1,9 @@
-import { Controller, Post, Body, UseGuards, Request, UseInterceptors } from '@nestjs/common';
+import { Controller, Post, Body, UseGuards, Request, UseInterceptors, Res } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBody } from '@nestjs/swagger';
+import { Response } from 'express';
 import { AuthService } from './auth.service';
 import { LocalAuthGuard } from './guards/local-auth.guard';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { RequestOtpDto, VerifyOtpDto } from './dto/otp.dto';
@@ -52,8 +54,22 @@ export class AuthController {
       }
     }
   })
-  async login(@Request() req) {
-    return this.authService.login(req.user);
+  async login(@Request() req, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.login(req.user);
+    
+    // Set cookie with access token
+    const maxAge = process.env.COOKIE_MAX_AGE 
+      ? parseInt(process.env.COOKIE_MAX_AGE, 10) 
+      : 24 * 60 * 60 * 1000; // Default: 24 hours in milliseconds
+    
+    res.cookie('Authorization', `Bearer ${result.access_token}`, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge,
+    });
+    
+    return result;
   }
 
   @Post('otp/request')
@@ -82,5 +98,28 @@ export class AuthController {
   })
   async verifyOtp(@Body() verifyOtpDto: VerifyOtpDto) {
     return this.authService.verifyOtp(verifyOtpDto.email, verifyOtpDto.otp);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('logout')
+  @ApiOperation({ summary: 'Logout user and clear authentication cookie' })
+  @ApiResponse({ 
+    status: 200, 
+    description: 'Logout successful',
+    schema: {
+      properties: {
+        message: { type: 'string', example: 'Logout successful' }
+      }
+    }
+  })
+  async logout(@Res({ passthrough: true }) res: Response) {
+    // Clear the Authorization cookie
+    res.clearCookie('Authorization', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+    });
+    
+    return { message: 'Logout successful' };
   }
 } 
